@@ -8,15 +8,21 @@ Everything cbonsai does still works: static and live growth, infinite and screen
 
 ### Keep the tree until you restart it (`-R`, `--restart`)
 
+![Pressing Return restarts the tree mid-growth, a finished tree stays until Return is pressed](docs/restart.gif)
+
 Press Return at any time, even while a tree is still growing, to throw it away and start a new one. A finished tree stays on screen until you press Return; there is no timer. Other keys are ignored and `q` quits. It implies infinite mode.
 
 ### Falling petals (`-P`, `--petals`)
+
+![Pink and red petals falling while a tree grows](docs/petals.gif)
 
 Pink and red petals drift down from the top of the window while the tree grows. They fall at different speeds and sway as they go, and they keep falling after the tree is finished and between trees in infinite mode. `-P` implies live mode (`-l`).
 
 Petals use their own random number generator, so a given `--seed` produces exactly the same tree with or without them.
 
 ### Snipping and regrowth (`-n`, `--snip`)
+
+![Clicking a leaf, a side branch and the trunk: each cut regrows differently](docs/snip.gif)
 
 Turns on the mouse. Click a part of the tree to cut it:
 
@@ -26,6 +32,8 @@ Turns on the mouse. Click a part of the tree to cut it:
 A click counts if it lands within one cell of a character. You can snip while the tree is still growing, snip regrown wood again, and resize the window without losing your cuts. The regrown branches come back identical after a resize.
 
 Cuts are not saved by `--save`, and each new tree in infinite mode starts uncut.
+
+In the recording above the ring marks each click: first a leaf, then a side branch, then the trunk. The ring is drawn by the recording script, not by cbonsai.
 
 `-n` is a flag because mouse reporting changes how the terminal behaves, for example text selection with the mouse usually needs Shift held.
 
@@ -103,6 +111,18 @@ A few combinations to try:
 ```
 
 Quit with `q` (or any key in screensaver mode).
+
+## Regenerating the GIFs
+
+The GIFs in `docs/` are recorded from the real program by a script, so they can be redone after a change:
+
+```bash
+sudo apt install python3-pil     # the only dependency
+make
+python3 docs/record_gifs.py      # or: petals, snip, restart
+```
+
+It runs `./cbonsai` in a pseudo-terminal, replays a scripted session (clicks and key presses included), follows the terminal output into a colour screen grid and renders each frame with Pillow. The command caption, click rings and the Return key badge are overlays added by the script. Colours use the script's own palette rather than your terminal's.
 
 ## How it works
 
