@@ -54,6 +54,14 @@ cbonsai is a beautifully random bonsai tree generator.
 *-L*, *--life*=_INT_
 	life; higher -> more growth (0-200) [default: 32]
 
+*-n*, *--snip*
+	enable the mouse: click a leaf to snip it off, or click a branch to snip it
+	off together with everything growing beyond it. A snipped branch regrows from
+	the cut, differently each time
+
+*-P*, *--petals*
+	let pink and red petals fall while the tree grows (implies *-l*)
+
 *-p*, *--print*
 	print tree to terminal when finished
 

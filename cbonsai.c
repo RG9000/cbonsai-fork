@@ -30,10 +30,16 @@
 #define COLOR_LEAF_BRIGHT COLOR_PAIR(3)
 #define COLOR_LEAF_DARK COLOR_PAIR(1)
 #define COLOR_TEXT COLOR_PAIR(5)
+#define COLOR_PETAL_PINK COLOR_PAIR(6)
+#define COLOR_PETAL_RED COLOR_PAIR(7)
+
+#define MAX_PETALS 256
 
 enum branchType {trunk, shootLeft, shootRight, dying, dead};
 enum growthResult {growthComplete, growthResize};
-enum inputResult {inputContinue, inputQuit, inputResize};
+enum inputResult {inputContinue, inputQuit, inputResize, inputHandled};
+
+#define SNIP_REACH 1	// how many cells away from a click still count as a hit
 
 volatile sig_atomic_t resizePending = 0;
 
@@ -42,7 +48,71 @@ void markResize(int signalNumber) {
 	resizePending = 1;
 }
 
+struct petal {
+	int y, x;
+	int fallDelay;	// frames between each step down
+	int tick;
+	int sway;	// -1 or 1, preferred horizontal drift
+	int red;
+	char glyph;
+	cchar_t under;	// cell content hidden beneath the petal
+};
+
+// Petals are drawn straight onto the tree window and use their own random
+// number generator, so they never disturb the tree's seeded growth.
+struct petalField {
+	struct petal petals[MAX_PETALS];
+	int count;
+	int drawn;
+	unsigned int rng;
+};
+
+// Every cell of the tree is recorded so it can be snipped later. `parent` is the
+// node it grew from, which lets a snipped branch take everything beyond it along.
+struct treeNode {
+	int y, x;
+	int width;	// display width of str
+	int parent;
+	unsigned char leaf;
+	unsigned char drawn;
+	unsigned char state;	// 0 alive, 1 snipped leaf, 2 snipped branch (or beyond one)
+	unsigned char marked;	// this very cell was snipped as a branch
+	unsigned char type;	// enum branchType of the branch it belongs to
+	int life;	// life the branch had when it reached this cell, plus the step itself
+	int fromY, fromX;	// where the branch stood before stepping onto this cell
+	unsigned long long key;	// stable identity, the same on every replay
+	char *str;
+	attr_t attrs;
+	short pair;
+};
+
+// Each cell has a stable key, so snips survive the replay done after a resize.
+// Cells of the original tree are numbered in growth order; cells of a regrown
+// branch get keys derived from the cell it replaced.
+struct snipMark {
+	unsigned long long key;
+	unsigned char kind;	// 1 leaf, 2 branch
+};
+
+struct snipState {
+	struct treeNode *nodes;
+	int count;
+	int capacity;
+	struct snipMark *marks;
+	int markCount;
+	int markCapacity;
+	unsigned long long originalSeq;	// next key for the original tree
+	int regrowing;
+	unsigned long long keyRoot;	// key of the cell the current regrowth replaces
+	unsigned long long regrowSeq;
+};
+
 struct config {
+	int regrowMode;	// 0 normal growth, 1 animated regrowth, 2 silent regrowth (replay)
+	struct counters *counters;
+	int snip;
+	struct snipState snipState;
+	int petalsEnabled;
 	int live;
 	int infinite;
 	int screensaver;
@@ -74,6 +144,7 @@ struct config {
 	int colors[4];
 	char* saveFile;
 	char* loadFile;
+	struct petalField petalField;
 };
 
 struct ncursesObjects {
@@ -136,7 +207,13 @@ void delObjects(struct ncursesObjects *objects) {
 	}
 }
 
+void snipFree(struct config *conf);
+enum snipResult {snipMiss, snipHit, snipResize};
+int snipClick(struct config *conf, struct ncursesObjects *objects, int y, int x);
+void petalsRestore(struct config *conf, WINDOW* win);
+
 void quit(struct config *conf, struct ncursesObjects *objects, int returnCode) {
+	snipFree(conf);
 	delObjects(objects);
 	free(conf->saveFile);
 	free(conf->loadFile);
@@ -217,6 +294,10 @@ void printHelp(void) {
 	        "  -M, --multiplier=INT   branch multiplier; higher -> more\n"
 	        "                           branching (0-20) [default: 5]\n"
 	        "  -L, --life=INT         life; higher -> more growth (0-200) [default: 32]\n"
+	        "  -n, --snip             click a leaf to snip it off, or a branch to snip it off\n"
+	        "                           and let it regrow differently\n"
+	        "  -P, --petals           let pink and red petals fall while the tree grows\n"
+	        "                           (implies -l)\n"
 	        "  -p, --print            print tree to terminal when finished\n"
 	        "  -s, --seed=INT         seed random number generator\n"
 	        "  -W, --save=FILE        save progress to file [default: $XDG_CACHE_HOME/cbonsai or $HOME/.cache/cbonsai]\n"
@@ -285,8 +366,21 @@ void drawWins(const struct config *conf, struct ncursesObjects *objects) {
 	objects->treePanel = new_panel(objects->treeWin);
 }
 
+// Source of randomness for growth. Normally the seeded global generator, but a
+// regrowing branch swaps in a private stream so it grows differently without
+// disturbing the random numbers the rest of the tree is built from.
+unsigned long long *regrowRng = NULL;
+
+int rnd(void) {
+	if (!regrowRng) return rand();
+	unsigned long long z = (*regrowRng += 0x9e3779b97f4a7c15ULL);
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	return (int) ((z ^ (z >> 31)) & 0x7fffffff);
+}
+
 // roll (randomize) a given die
-void roll(int *dice, int mod) { *dice = rand() % mod; }
+void roll(int *dice, int mod) { *dice = rnd() % mod; }
 
 int takeResizeEvent(int key) {
 	if (resizePending
@@ -301,11 +395,24 @@ int takeResizeEvent(int key) {
 }
 
 // Check for key presses and terminal resizes without handling either here.
-int checkKeyPress(const struct config *conf) {
-	int key = wgetch(stdscr);
+int classifyKey(struct config *conf, struct ncursesObjects *objects, int key) {
 	if (takeResizeEvent(key)) return inputResize;
+	if (conf->snip && key == KEY_MOUSE) {
+		// one KEY_MOUSE can stand for several queued events: take them all
+		MEVENT event;
+		while (getmouse(&event) == OK) {
+			if ((event.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) &&
+					snipClick(conf, objects, event.y, event.x) == snipResize)
+				return inputResize;	// the window changed while a branch regrew
+		}
+		return inputHandled;
+	}
 	if ((conf->screensaver && key != ERR) || key == 'q') return inputQuit;
 	return inputContinue;
+}
+
+int checkKeyPress(struct config *conf, struct ncursesObjects *objects) {
+	return classifyKey(conf, objects, wgetch(stdscr));
 }
 
 // display changes
@@ -326,17 +433,17 @@ void chooseColor(enum branchType type, WINDOW* treeWin) {
 	case trunk:
 	case shootLeft:
 	case shootRight:
-		if (rand() % 2 == 0) wattron(treeWin, A_BOLD | COLOR_WOOD_BRIGHT);
+		if (rnd() % 2 == 0) wattron(treeWin, A_BOLD | COLOR_WOOD_BRIGHT);
 		else wattron(treeWin, COLOR_WOOD_DARK);
 		break;
 
 	case dying:
-		if (rand() % 10 == 0) wattron(treeWin, A_BOLD | COLOR_LEAF_BRIGHT);
+		if (rnd() % 10 == 0) wattron(treeWin, A_BOLD | COLOR_LEAF_BRIGHT);
 		else wattron(treeWin, COLOR_LEAF_BRIGHT);
 		break;
 
 	case dead:
-		if (rand() % 3 == 0) wattron(treeWin, A_BOLD | COLOR_LEAF_DARK);
+		if (rnd() % 3 == 0) wattron(treeWin, A_BOLD | COLOR_LEAF_DARK);
 		else wattron(treeWin, COLOR_LEAF_DARK);
 		break;
 	}
@@ -353,7 +460,7 @@ void setDeltas(enum branchType type, int life, int age, int multiplier, int *ret
 		// new or dead trunk
 		if (age <= 2 || life < 4) {
 			dy = 0;
-			dx = (rand() % 3) - 1;
+			dx = (rnd() % 3) - 1;
 		}
 		// young trunk should grow wide
 		else if (age < (multiplier * 3)) {
@@ -374,7 +481,7 @@ void setDeltas(enum branchType type, int life, int age, int multiplier, int *ret
 			roll(&dice, 10);
 			if (dice > 2) dy = -1;
 			else dy = 0;
-			dx = (rand() % 3) - 1;
+			dx = (rnd() % 3) - 1;
 		}
 		break;
 
@@ -425,7 +532,7 @@ void setDeltas(enum branchType type, int life, int age, int multiplier, int *ret
 		if (dice >= 0 && dice <= 2) dy = -1;
 		else if (dice >= 3 && dice <= 6) dy = 0;
 		else if (dice >= 7 && dice <= 9) dy = 1;
-		dx = (rand() % 3) - 1;
+		dx = (rnd() % 3) - 1;
 		break;
 	}
 
@@ -466,29 +573,385 @@ char* chooseString(const struct config *conf, enum branchType type, int life, in
 		break;
 	case dying:
 	case dead:
-		strncpy(branchStr, conf->leaves[rand() % conf->leavesSize], maxStrLen - 1);
+		strncpy(branchStr, conf->leaves[rnd() % conf->leavesSize], maxStrLen - 1);
 		branchStr[maxStrLen - 1] = '\0';
 	}
 
 	return branchStr;
 }
 
+// ---- snipping -------------------------------------------------------------
+
+#define SNIP_KEY_REGROWN (1ULL << 63)
+
 int branch(struct config *conf, struct ncursesObjects *objects, struct counters *myCounters,
-		int y, int x, enum branchType type, int life) {
+		int y, int x, enum branchType type, int life, int parentNode);
+
+unsigned long long mixKey(unsigned long long a, unsigned long long b) {
+	unsigned long long z = a + 0x9e3779b97f4a7c15ULL * (b + 1);
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	return z ^ (z >> 31);
+}
+
+void snipClearNodes(struct config *conf) {
+	struct snipState *st = &conf->snipState;
+	for (int i = 0; i < st->count; i++) free(st->nodes[i].str);
+	st->count = 0;
+	st->originalSeq = 0;
+	st->regrowing = 0;
+	st->keyRoot = 0;
+	st->regrowSeq = 0;
+}
+
+// Forget the nodes and every snip: used for a brand new tree (not a replay).
+void snipReset(struct config *conf) {
+	snipClearNodes(conf);
+	conf->snipState.markCount = 0;
+}
+
+void snipFree(struct config *conf) {
+	struct snipState *st = &conf->snipState;
+	snipClearNodes(conf);
+	free(st->nodes);
+	free(st->marks);
+	memset(st, 0, sizeof(*st));
+}
+
+unsigned char snipFindMark(const struct snipState *st, unsigned long long key) {
+	for (int i = 0; i < st->markCount; i++)
+		if (st->marks[i].key == key) return st->marks[i].kind;
+	return 0;
+}
+
+int snipAddMark(struct snipState *st, unsigned long long key, unsigned char kind) {
+	if (st->markCount == st->markCapacity) {
+		int capacity = st->markCapacity ? st->markCapacity * 2 : 64;
+		struct snipMark *marks = realloc(st->marks, capacity * sizeof(*marks));
+		if (!marks) return 0;
+		st->marks = marks;
+		st->markCapacity = capacity;
+	}
+	st->marks[st->markCount].key = key;
+	st->marks[st->markCount].kind = kind;
+	st->markCount++;
+	return 1;
+}
+
+// Record a freshly grown cell and return its index (or -1 if out of memory).
+// The node's state says whether it should be drawn at all.
+int snipAddNode(struct config *conf, int y, int x, int parent, int leaf, int drawn,
+		const char *str, attr_t attrs, short pair, int type, int life, int fromY, int fromX) {
+	struct snipState *st = &conf->snipState;
+	if (st->count == st->capacity) {
+		int capacity = st->capacity ? st->capacity * 2 : 1024;
+		struct treeNode *nodes = realloc(st->nodes, capacity * sizeof(*nodes));
+		if (!nodes) return -1;
+		st->nodes = nodes;
+		st->capacity = capacity;
+	}
+
+	int index = st->count;
+	struct treeNode *node = &st->nodes[index];
+	memset(node, 0, sizeof(*node));
+	node->str = strdup(str);
+	if (!node->str) return -1;
+	st->count++;
+
+	node->y = y;
+	node->x = x;
+	node->parent = parent;
+	node->leaf = leaf;
+	node->drawn = drawn;
+	node->attrs = attrs;
+	node->pair = pair;
+	node->type = type;
+	node->life = life;
+	node->fromY = fromY;
+	node->fromX = fromX;
+	node->key = st->regrowing ? (mixKey(st->keyRoot, st->regrowSeq++) | SNIP_KEY_REGROWN)
+			: st->originalSeq++;
+
+	wchar_t wide[64];
+	size_t length = mbstowcs(wide, str, 63);
+	int width = 1;
+	if (length != (size_t) -1) {
+		wide[length] = L'\0';
+		width = wcswidth(wide, length);
+	}
+	node->width = width > 0 ? width : 1;
+
+	unsigned char mark = snipFindMark(st, node->key);
+	if (mark == 1) node->state = 1;
+	else if (mark == 2) {
+		node->state = 2;
+		node->marked = 1;
+	} else if (parent >= 0 && st->nodes[parent].state == 2) node->state = 2;
+	return index;
+}
+
+// Grow a new branch from the cell that `index` was cut from, using the same
+// kind of branch and life but a private random stream so it comes out
+// different. `animate` shows it growing; otherwise it is drawn silently (replay).
+int regrowNode(struct config *conf, struct ncursesObjects *objects, int index, int animate) {
+	struct snipState *st = &conf->snipState;
+	struct counters *counters = conf->counters;
+	if (!counters) return growthComplete;
+	struct treeNode cut = st->nodes[index];
+
+	struct counters savedCounters = *counters;
+	int savedMode = conf->regrowMode;
+	int savedRegrowing = st->regrowing;
+	unsigned long long savedRoot = st->keyRoot, savedSeq = st->regrowSeq;
+	unsigned long long *savedRng = regrowRng;
+
+	unsigned long long stream = mixKey(cut.key, (unsigned long long) conf->seed);
+	regrowRng = &stream;
+	// the shoot direction counters must not depend on when the branch regrows
+	counters->shoots = 0;
+	counters->shootCounter = (int) (mixKey(cut.key, 1) & 0x7fffffff);
+	st->regrowing = 1;
+	st->keyRoot = cut.key;
+	st->regrowSeq = 0;
+	conf->regrowMode = animate ? 1 : 2;
+
+	// growth polls for input between steps, so it must never block on a timeout
+	// left behind by whatever loop the click arrived in
+	int savedDelay = wgetdelay(stdscr);
+	nodelay(stdscr, TRUE);
+
+	int result = branch(conf, objects, counters, cut.fromY, cut.fromX,
+			(enum branchType) cut.type, cut.life, cut.parent);
+
+	timeout(savedDelay);
+
+	regrowRng = savedRng;
+	st->regrowing = savedRegrowing;
+	st->keyRoot = savedRoot;
+	st->regrowSeq = savedSeq;
+	conf->regrowMode = savedMode;
+	*counters = savedCounters;	// the rest of the tree must not notice
+	return result;
+}
+
+// Draw every cell that is still alive.
+void snipRedraw(struct config *conf, WINDOW *win) {
+	struct snipState *st = &conf->snipState;
+	attr_t oldAttrs;
+	short oldPair;
+	wattr_get(win, &oldAttrs, &oldPair, NULL);
+	// original cells first, regrown ones on top, so a replay looks the same
+	for (int pass = 0; pass < 2; pass++) {
+		for (int i = 0; i < st->count; i++) {
+			struct treeNode *node = &st->nodes[i];
+			if (!node->drawn || node->state != 0) continue;
+			if (((node->key & SNIP_KEY_REGROWN) != 0) != pass) continue;
+			wattr_set(win, node->attrs, node->pair, NULL);
+			mvwprintw(win, node->y, node->x, "%s", node->str);
+		}
+	}
+	wattr_set(win, oldAttrs, oldPair, NULL);
+}
+
+// Snip whatever was clicked at screen position (y, x). A leaf goes alone; a
+// piece of wood takes everything that grows beyond it, and a new branch then
+// grows in its place.
+int snipClick(struct config *conf, struct ncursesObjects *objects, int y, int x) {
+	struct snipState *st = &conf->snipState;
+	WINDOW *win = objects->treeWin;
+	if (!win || y < 0 || y >= getmaxy(win)) return snipMiss;
+
+	// closest living cell wins; ties go to the newest (outermost) one
+	int best = -1, bestDistance = SNIP_REACH + 1;
+	for (int i = 0; i < st->count; i++) {
+		struct treeNode *node = &st->nodes[i];
+		if (!node->drawn || node->state != 0) continue;
+		int dx = 0;
+		if (x < node->x) dx = node->x - x;
+		else if (x >= node->x + node->width) dx = x - (node->x + node->width - 1);
+		int dy = abs(y - node->y);
+		int distance = dx > dy ? dx : dy;
+		if (distance <= bestDistance) {
+			best = i;
+			bestDistance = distance;
+		}
+	}
+	if (best < 0 || bestDistance > SNIP_REACH) return snipMiss;
+
+	unsigned char kind = st->nodes[best].leaf ? 1 : 2;
+	if (!snipAddMark(st, st->nodes[best].key, kind)) return snipMiss;
+
+	petalsRestore(conf, win);	// petals may be hiding cells we are about to redraw
+
+	// mark the node, and for wood everything that already grew beyond it
+	st->nodes[best].state = kind;
+	st->nodes[best].marked = kind == 2;
+	int *gone = malloc((st->count - best) * sizeof(*gone));
+	int goneCount = 0;
+	if (gone) gone[goneCount++] = best;
+	if (kind == 2) {
+		for (int i = best + 1; i < st->count; i++) {
+			struct treeNode *node = &st->nodes[i];
+			if (node->state == 0 && node->parent >= 0 && st->nodes[node->parent].state == 2) {
+				node->state = 2;
+				if (gone) gone[goneCount++] = i;
+			}
+		}
+	}
+
+	// blank the removed cells, then redraw survivors that shared those cells
+	for (int i = 0; i < goneCount; i++) {
+		struct treeNode *node = &st->nodes[gone[i]];
+		if (node->drawn) mvwprintw(win, node->y, node->x, "%*s", node->width, "");
+	}
+	free(gone);
+	snipRedraw(conf, win);
+
+	update_panels();
+	doupdate();
+
+	if (kind == 2) {
+		int result = regrowNode(conf, objects, best, conf->live);
+		petalsRestore(conf, win);
+		snipRedraw(conf, win);
+		update_panels();
+		doupdate();
+		if (result == growthResize) return snipResize;
+	}
+	return snipHit;
+}
+
+unsigned int petalRand(struct petalField *field) {
+	unsigned int x = field->rng;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	field->rng = x;
+	return x;
+}
+
+// Forget all petals. Used whenever the tree window is recreated.
+void petalsReset(struct config *conf) {
+	struct petalField *field = &conf->petalField;
+	field->count = 0;
+	field->drawn = 0;
+	if (field->rng == 0) field->rng = (unsigned int) time(NULL) ^ 0x9e3779b9u;
+}
+
+// Put back whatever the petals were covering. Restoring in reverse order
+// keeps overlapping petals correct.
+void petalsRestore(struct config *conf, WINDOW* win) {
+	struct petalField *field = &conf->petalField;
+	if (!field->drawn || !win) return;
+	for (int i = field->count - 1; i >= 0; i--) {
+		struct petal *pt = &field->petals[i];
+		mvwadd_wch(win, pt->y, pt->x, &pt->under);
+	}
+	field->drawn = 0;
+}
+
+// Move every petal one frame, spawn new ones at the top, and draw them.
+void petalsAdvance(struct config *conf, WINDOW* win) {
+	struct petalField *field = &conf->petalField;
+	if (!win) return;
+	petalsRestore(conf, win);
+
+	int maxY, maxX;
+	getmaxyx(win, maxY, maxX);
+	if (maxY < 2 || maxX < 1) return;
+
+	// move existing petals, dropping those that land or leave the window
+	int kept = 0;
+	for (int i = 0; i < field->count; i++) {
+		struct petal pt = field->petals[i];
+		if (++pt.tick >= pt.fallDelay) {
+			pt.tick = 0;
+			pt.y++;
+			unsigned int r = petalRand(field) % 4;
+			if (r == 0) pt.x += pt.sway;
+			else if (r == 1) pt.x -= pt.sway;
+		}
+		if (pt.y >= maxY - 1 || pt.x < 0 || pt.x >= maxX) continue;
+		field->petals[kept++] = pt;
+	}
+	field->count = kept;
+
+	// spawn new petals along the top edge
+	int target = maxX / 5;
+	if (target > MAX_PETALS) target = MAX_PETALS;
+	if (target < 1) target = 1;
+	if (field->count < target && petalRand(field) % 2 == 0) {
+		struct petal *pt = &field->petals[field->count++];
+		memset(pt, 0, sizeof(*pt));
+		pt->y = 0;
+		pt->x = petalRand(field) % maxX;
+		pt->fallDelay = 1 + petalRand(field) % 3;
+		pt->sway = (petalRand(field) % 2) ? 1 : -1;
+		pt->red = petalRand(field) % 3 == 0;
+		static const char glyphs[] = {'*', '*', 'o', '.', ','};
+		pt->glyph = glyphs[petalRand(field) % sizeof(glyphs)];
+	}
+
+	// draw, remembering what is underneath
+	for (int i = 0; i < field->count; i++) {
+		struct petal *pt = &field->petals[i];
+		mvwin_wch(win, pt->y, pt->x, &pt->under);
+		wattron(win, A_BOLD | (pt->red ? COLOR_PETAL_RED : COLOR_PETAL_PINK));
+		mvwaddch(win, pt->y, pt->x, (chtype) pt->glyph);
+		wattroff(win, A_BOLD | COLOR_PETAL_RED | COLOR_PETAL_PINK);
+	}
+	field->drawn = field->count > 0;
+}
+
+// Wait up to `seconds` for input, with petals falling meanwhile. Snip clicks are
+// handled on the spot and do not extend the wait.
+int waitForInput(struct config *conf, struct ncursesObjects *objects, double seconds) {
+	struct timespec start, now;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	int frameMs = conf->timeStep * 1000;
+	if (frameMs < 1) frameMs = 1;
+
+	while (true) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		double remaining = seconds - ((now.tv_sec - start.tv_sec) + (now.tv_nsec - start.tv_nsec) / 1e9);
+		if (remaining <= 0) return inputContinue;
+
+		int waitMs = remaining * 1000 + 1;
+		if (conf->petalsEnabled && waitMs > frameMs) waitMs = frameMs;
+		timeout(waitMs);
+
+		int key = wgetch(stdscr);
+		int input = classifyKey(conf, objects, key);
+		if (input == inputResize || input == inputQuit) return input;
+		if (input == inputHandled) continue;
+		if (key != ERR) return inputContinue;
+
+		if (conf->petalsEnabled) {
+			petalsAdvance(conf, objects->treeWin);
+			update_panels();
+			doupdate();
+		}
+	}
+}
+
+int branch(struct config *conf, struct ncursesObjects *objects, struct counters *myCounters,
+		int y, int x, enum branchType type, int life, int parentNode) {
 	myCounters->branches++;
+	int last = parentNode;	// previous cell of this branch, or where it forked from
 	int dx = 0;
 	int dy = 0;
 	int age = 0;
 	int shootCooldown = conf->multiplier;
 
 	while (life > 0) {
-		int input = checkKeyPress(conf);
+		int input = checkKeyPress(conf, objects);
 		if (input == inputQuit) {
 			finish(conf, myCounters);
 			quit(conf, objects, 0);
 		}
 		if (input == inputResize) return growthResize;
 
+		petalsRestore(conf, objects->treeWin);	// let the tree draw over any petal
 		life--;		// decrement remaining life counter
 		age = conf->lifeStart - life;
 
@@ -500,29 +963,29 @@ int branch(struct config *conf, struct ncursesObjects *objects, struct counters 
 
 		// near-dead branch should branch into a lot of leaves
 		if (life < 3) {
-			if (branch(conf, objects, myCounters, y, x, dead, life) == growthResize)
+			if (branch(conf, objects, myCounters, y, x, dead, life, last) == growthResize)
 				return growthResize;
 		}
 
 		// dying trunk should branch into a lot of leaves
 		else if (type == trunk && life < (conf->multiplier + 2)) {
-			if (branch(conf, objects, myCounters, y, x, dying, life) == growthResize)
+			if (branch(conf, objects, myCounters, y, x, dying, life, last) == growthResize)
 				return growthResize;
 		}
 
 		// dying shoot should branch into a lot of leaves
 		else if ((type == shootLeft || type == shootRight) && life < (conf->multiplier + 2)) {
-			if (branch(conf, objects, myCounters, y, x, dying, life) == growthResize)
+			if (branch(conf, objects, myCounters, y, x, dying, life, last) == growthResize)
 				return growthResize;
 		}
 
 		// trunks should re-branch if either randomly, or upon every multiplier steps
-		else if (type == trunk && (((rand() % 3) == 0) || (life % conf->multiplier == 0))) {
+		else if (type == trunk && (((rnd() % 3) == 0) || (life % conf->multiplier == 0))) {
 
 			// if trunk is branching and not about to die, create another trunk with random life
-			if ((rand() % 8 == 0) && life > 7) {
+			if ((rnd() % 8 == 0) && life > 7) {
 				shootCooldown = conf->multiplier * 2;
-				if (branch(conf, objects, myCounters, y, x, trunk, life + (rand() % 5 - 2)) == growthResize)
+				if (branch(conf, objects, myCounters, y, x, trunk, life + (rnd() % 5 - 2), last) == growthResize)
 					return growthResize;
 			}
 
@@ -536,7 +999,7 @@ int branch(struct config *conf, struct ncursesObjects *objects, struct counters 
 				if (conf->verbosity) mvwprintw(objects->treeWin, 4, 5, "shoots: %02d", myCounters->shoots);
 
 				if (branch(conf, objects, myCounters, y, x,
-						(myCounters->shootCounter % 2) + 1, shootLife) == growthResize)
+						(myCounters->shootCounter % 2) + 1, shootLife, last) == growthResize)
 					return growthResize;
 			}
 		}
@@ -549,6 +1012,7 @@ int branch(struct config *conf, struct ncursesObjects *objects, struct counters 
 			mvwprintw(objects->treeWin, 8, 5, "shootCooldown: % 3d", shootCooldown);
 		}
 
+		int fromY = y, fromX = x;
 		x += dx;
 		y += dy;
 
@@ -558,16 +1022,43 @@ int branch(struct config *conf, struct ncursesObjects *objects, struct counters 
 		wchar_t wc = 0;
 		mbrtowc(&wc, branchStr, 32, NULL);
 		int width = wcwidth(wc);
-		if (width > 0 && x % width == 0)
+		int drawIt = width > 0 && x % width == 0;
+		int nodeState = 0;
+		if (conf->snip) {
+			attr_t nodeAttrs;
+			short nodePair;
+			wattr_get(objects->treeWin, &nodeAttrs, &nodePair, NULL);
+			int isLeaf = life < 4 || type == dying || type == dead;
+			int node = snipAddNode(conf, y, x, last, isLeaf, drawIt, branchStr, nodeAttrs, nodePair,
+					type, life + 1, fromY, fromX);
+			if (node >= 0) {
+				last = node;
+				nodeState = conf->snipState.nodes[node].state;
+				// a branch snipped earlier regrows here, when a replay reaches it
+				if (conf->snipState.nodes[node].marked && !isLeaf) {
+					if (regrowNode(conf, objects, node, 0) == growthResize) {
+						free(branchStr);
+						return growthResize;
+					}
+				}
+			}
+		}
+		if (drawIt && nodeState == 0)
 			mvwprintw(objects->treeWin, y, x, "%s", branchStr);
 
 		wattroff(objects->treeWin, A_BOLD);
 		free(branchStr);
 
-		myCounters->growthSteps++;
-		if (conf->live && myCounters->growthSteps >= myCounters->replayUntil &&
-				!(conf->load && myCounters->branches < conf->targetBranchCount))
+		// Regrowth is not part of the tree's own growth, so it is not counted.
+		if (conf->regrowMode == 0) myCounters->growthSteps++;
+		// Growth beyond a snipped branch is invisible, so don't wait for it.
+		int animate = conf->regrowMode == 1 ||
+			(conf->regrowMode == 0 && myCounters->growthSteps >= myCounters->replayUntil &&
+				!(conf->load && myCounters->branches < conf->targetBranchCount));
+		if (conf->live && nodeState == 0 && animate) {
+			if (conf->petalsEnabled) petalsAdvance(conf, objects->treeWin);
 			updateScreen(conf->timeStep);
+		}
 	}
 	return growthComplete;
 }
@@ -958,6 +1449,16 @@ void init(struct config *conf, struct ncursesObjects *objects, int resizing) {
 			else {
 				init_pair(5, 8, bg);
 			}
+
+			// initialize petal pairs: pink and red
+			if (COLORS < 256) {
+				init_pair(6, COLOR_MAGENTA, bg);
+				init_pair(7, COLOR_RED, bg);
+			}
+			else {
+				init_pair(6, 218, bg);
+				init_pair(7, 196, bg);
+			}
 		} else {
 			printf("%s", "Warning: terminal does not have color support.\n");
 		}
@@ -965,11 +1466,19 @@ void init(struct config *conf, struct ncursesObjects *objects, int resizing) {
 
 	nodelay(stdscr, TRUE);
 	keypad(stdscr, TRUE);
+	if (conf->snip) {
+		// Ask for every button event, not just the ones used: ncurses can stall
+		// on events that are reported by the terminal but not in the mask.
+		mousemask(ALL_MOUSE_EVENTS, NULL);
+		mouseinterval(0);	// report presses immediately
+	}
 	setBaseGeometry(conf);
 	if (!resizing) conf->growthHeight = conf->baseOriginY;
 
 	// define and draw windows, then create panels
 	drawWins(conf, objects);
+	petalsReset(conf);
+	if (!resizing) snipReset(conf);
 	drawMessage(conf, objects, conf->message);
 
 	// If -T ROW,COL is specified then display the text in the windows
@@ -990,15 +1499,20 @@ int growTree(struct config *conf, struct ncursesObjects *objects, struct counter
 	myCounters->shootCounter = rand();
 	myCounters->growthSteps = 0;
 	myCounters->replayUntil = replayUntil;
+	snipClearNodes(conf);
 
 	if (conf->verbosity > 0) {
 		mvwprintw(objects->treeWin, 2, 5, "maxX: %03d, maxY: %03d", maxX, maxY);
 	}
 
 	int result = branch(conf, objects, myCounters, conf->baseOriginY - 1,
-			conf->baseOriginX + conf->baseWidth / 2, trunk, conf->lifeStart);
+			conf->baseOriginX + conf->baseWidth / 2, trunk, conf->lifeStart, -1);
 	if (result == growthResize) return result;
 
+	if (conf->snip) {
+		petalsRestore(conf, objects->treeWin);
+		snipRedraw(conf, objects->treeWin);
+	}
 	update_panels();
 	doupdate();
 	return growthComplete;
@@ -1170,6 +1684,8 @@ int main(int argc, char* argv[]) {
 	signal(SIGWINCH, markResize);
 
 	struct config conf = {
+		.snip = 0,
+		.petalsEnabled = 0,
 		.live = 0,
 		.infinite = 0,
 		.screensaver = 0,
@@ -1216,6 +1732,8 @@ int main(int argc, char* argv[]) {
 		{"colors", required_argument, NULL, 'k'},
 		{"multiplier", required_argument, NULL, 'M'},
 		{"life", required_argument, NULL, 'L'},
+		{"snip", no_argument, NULL, 'n'},
+		{"petals", no_argument, NULL, 'P'},
 		{"print", required_argument, NULL, 'p'},
 		{"seed", required_argument, NULL, 's'},
 		{"save", required_argument, NULL, 'W'},
@@ -1234,7 +1752,7 @@ int main(int argc, char* argv[]) {
 	// parse arguments
 	int option_index = 0;
 	int c;
-	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:ps:C:W:vVh", long_options, &option_index)) != -1) {
+	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:npPs:C:W:vVh", long_options, &option_index)) != -1) {
 		switch (c) {
 		case 'l':
 			conf.live = 1;
@@ -1343,6 +1861,13 @@ int main(int argc, char* argv[]) {
 			break;
 		case 'p':
 			conf.printTree = 1;
+			break;
+		case 'n':
+			conf.snip = 1;
+			break;
+		case 'P':
+			conf.petalsEnabled = 1;
+			conf.live = 1;	// petals fall while the tree grows
 			break;
 		case 's':
 			if (strtold(optarg, NULL) != 0) conf.seed = strtod(optarg, NULL);
@@ -1462,6 +1987,7 @@ int main(int argc, char* argv[]) {
 	srand(conf.seed);
 
 	struct counters myCounters;
+	conf.counters = &myCounters;
 
 	do {
 		init(&conf, &objects, 0);
@@ -1473,8 +1999,7 @@ int main(int argc, char* argv[]) {
 			// Keep the completed tree visible until the timer expires. A resize
 			// during this pause redraws the same completed tree and restarts the wait.
 			while (true) {
-				timeout(conf.timeWait * 1000);
-				int input = checkKeyPress(&conf);
+				int input = waitForInput(&conf, &objects, conf.timeWait);
 				if (input == inputQuit) {
 					finish(&conf, &myCounters);
 					quit(&conf, &objects, 0);
@@ -1483,6 +2008,7 @@ int main(int argc, char* argv[]) {
 					redrawCurrentTree(&conf, &objects, &myCounters);
 					continue;
 				}
+				if (input == inputHandled) continue;
 				break;
 			}
 
@@ -1492,6 +2018,7 @@ int main(int argc, char* argv[]) {
 	} while (conf.infinite);
 
 	if (conf.printTree) {
+		petalsRestore(&conf, objects.treeWin);
 		finish(&conf, &myCounters);
 
 		// overlay all windows onto stdscr
@@ -1506,7 +2033,9 @@ int main(int argc, char* argv[]) {
 		printstdscr();
 	} else {
 		// Poll so resize events can be handled while waiting for a key.
-		timeout(100);
+		int pollMs = 100;
+		if (conf.petalsEnabled && conf.timeStep * 1000 >= 1) pollMs = conf.timeStep * 1000;
+		timeout(pollMs);
 		keypad(stdscr, TRUE);
 		while (true) {
 			int key = wgetch(stdscr);
@@ -1514,9 +2043,20 @@ int main(int argc, char* argv[]) {
 				redrawCurrentTree(&conf, &objects, &myCounters);
 				continue;
 			}
+			if (conf.snip && key == KEY_MOUSE) {
+				// a window resize can arrive while a branch is regrowing
+				if (classifyKey(&conf, &objects, key) == inputResize)
+					redrawCurrentTree(&conf, &objects, &myCounters);
+				continue;
+			}
 			if (key != ERR) {
 				finish(&conf, &myCounters);
 				break;
+			}
+			if (conf.petalsEnabled) {
+				petalsAdvance(&conf, objects.treeWin);
+				update_panels();
+				doupdate();
 			}
 		}
 	}
