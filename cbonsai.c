@@ -37,7 +37,7 @@
 
 enum branchType {trunk, shootLeft, shootRight, dying, dead};
 enum growthResult {growthComplete, growthResize};
-enum inputResult {inputContinue, inputQuit, inputResize, inputHandled};
+enum inputResult {inputContinue, inputQuit, inputResize, inputHandled, inputRestart};
 
 #define SNIP_REACH 1	// how many cells away from a click still count as a hit
 
@@ -109,6 +109,7 @@ struct snipState {
 
 struct config {
 	int restart;
+	int restartRequested;	// Return was pressed: abandon the tree being grown
 	int regrowMode;	// 0 normal growth, 1 animated regrowth, 2 silent regrowth (replay)
 	struct counters *counters;
 	int snip;
@@ -299,8 +300,9 @@ void printHelp(void) {
 	        "                           and let it regrow differently\n"
 	        "  -P, --petals           let pink and red petals fall while the tree grows\n"
 	        "                           (implies -l)\n"
-	        "  -R, --restart          keep each finished tree on screen until Return is\n"
-	        "                           pressed, then grow a new one (implies -i)\n"
+	        "  -R, --restart          press Return at any time, even while growing, to\n"
+	        "                           start a new tree; a finished tree stays until then\n"
+	        "                           (implies -i)\n"
 	        "  -p, --print            print tree to terminal when finished\n"
 	        "  -s, --seed=INT         seed random number generator\n"
 	        "  -W, --save=FILE        save progress to file [default: $XDG_CACHE_HOME/cbonsai or $HOME/.cache/cbonsai]\n"
@@ -411,6 +413,7 @@ int classifyKey(struct config *conf, struct ncursesObjects *objects, int key) {
 		return inputHandled;
 	}
 	if ((conf->screensaver && key != ERR) || key == 'q') return inputQuit;
+	if (conf->restart && (key == '\n' || key == '\r' || key == KEY_ENTER)) return inputRestart;
 	return inputContinue;
 }
 
@@ -930,10 +933,10 @@ int waitForInput(struct config *conf, struct ncursesObjects *objects, double sec
 		int input = classifyKey(conf, objects, key);
 		if (input == inputResize || input == inputQuit) return input;
 		if (input == inputHandled) continue;
+		if (input == inputRestart) return inputContinue;
 		if (key != ERR) {
-			if (!conf->restart || key == '\n' || key == '\r' || key == KEY_ENTER)
-				return inputContinue;
-			continue;
+			if (!conf->restart) return inputContinue;
+			continue;	// restart mode: only Return ends the wait
 		}
 
 		if (conf->petalsEnabled) {
@@ -960,6 +963,11 @@ int branch(struct config *conf, struct ncursesObjects *objects, struct counters 
 			quit(conf, objects, 0);
 		}
 		if (input == inputResize) return growthResize;
+		if (input == inputRestart) {
+			// unwind like a resize, but main starts a fresh tree instead of a replay
+			conf->restartRequested = 1;
+			return growthResize;
+		}
 
 		petalsRestore(conf, objects->treeWin);	// let the tree draw over any petal
 		life--;		// decrement remaining life counter
@@ -1534,7 +1542,7 @@ void redrawCurrentTree(struct config *conf, struct ncursesObjects *objects,
 		struct counters *myCounters) {
 	int result = growthResize;
 	int replayUntil = myCounters->growthSteps;
-	while (result == growthResize) {
+	while (result == growthResize && !conf->restartRequested) {
 		srand(conf->seed);
 		init(conf, objects, 1);
 		result = growTree(conf, objects, myCounters, replayUntil);
@@ -1544,6 +1552,17 @@ void redrawCurrentTree(struct config *conf, struct ncursesObjects *objects,
 		if (result == growthResize && myCounters->growthSteps > replayUntil)
 			replayUntil = myCounters->growthSteps;
 	}
+}
+
+// Pick a new seed for the next tree. Kept in conf->seed so that a resize replay
+// rebuilds this tree rather than an earlier one. Uses the clock's nanoseconds so
+// two restarts in the same second still differ.
+void reseed(struct config *conf) {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	conf->seed = (int) ((ts.tv_nsec ^ ts.tv_sec) & 0x7fffffff);
+	if (conf->seed == 0) conf->seed = 1;
+	srand(conf->seed);
 }
 
 // print stdscr to terminal window
@@ -2008,7 +2027,14 @@ int main(int argc, char* argv[]) {
 	do {
 		init(&conf, &objects, 0);
 		int result = growTree(&conf, &objects, &myCounters, 0);
-		if (result == growthResize) redrawCurrentTree(&conf, &objects, &myCounters);
+		if (result == growthResize && !conf.restartRequested)
+			redrawCurrentTree(&conf, &objects, &myCounters);
+		if (conf.restartRequested) {
+			// Return was pressed while growing: drop this tree and start another
+			conf.restartRequested = 0;
+			reseed(&conf);
+			continue;
+		}
 		if (conf.load) conf.targetBranchCount = 0;
 
 		if (conf.infinite) {
@@ -2022,6 +2048,10 @@ int main(int argc, char* argv[]) {
 				}
 				if (input == inputResize) {
 					redrawCurrentTree(&conf, &objects, &myCounters);
+					if (conf.restartRequested) {	// Return pressed during a replay or regrowth
+						conf.restartRequested = 0;
+						break;
+					}
 					continue;
 				}
 				if (input == inputHandled) continue;
@@ -2029,7 +2059,7 @@ int main(int argc, char* argv[]) {
 			}
 
 			// Seed the next tree independently after the current one is complete.
-			srand(time(NULL));
+			reseed(&conf);
 		}
 	} while (conf.infinite);
 

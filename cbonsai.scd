@@ -63,8 +63,9 @@ cbonsai is a beautifully random bonsai tree generator.
 	let pink and red petals fall while the tree grows (implies *-l*)
 
 *-R*, *--restart*
-	keep each finished tree on screen until Return is pressed, then grow a new one;
-	other keys are ignored and *q* quits. Implies *-i*
+	press Return at any time, even while a tree is growing, to start a new one. A
+	finished tree stays on screen until then; other keys are ignored and *q* quits.
+	Implies *-i*
 
 *-p*, *--print*
 	print tree to terminal when finished
