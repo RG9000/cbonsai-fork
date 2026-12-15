@@ -340,23 +340,26 @@ def record_petals(out):
 
 
 def record_snip(out):
-    s = Session(['-l', '-n', '-t', '0.015', '-s', '5'], caption='cbonsai -ln')
-    s.run(7.5)  # let the tree finish growing
+    s = Session(['-l', '-n', '-t', '0.012', '-s', '5'], caption='cbonsai -ln')
+    s.run(6.0)  # let the tree finish growing
     centre = s.cols // 2
-    # a leaf near the edge of the crown
-    leaves = cells(s, '&', rows=(5, 12))
-    s.click(*max(leaves, key=lambda p: abs(p[1] - centre)))
-    s.run(1.5)
-    # a side shoot, cut close to where it leaves the trunk: it regrows differently
-    wood = [p for p in cells(s, '/\\|~_', rows=(14, 21)) if centre - p[1] >= 6]
-    s.click(*min(wood, key=lambda p: abs(p[1] - centre)))
-    s.run(4.0)
+
+    # The cut branch and everything beyond it goes, then it regrows differently.
+    def cut(rows, side, gap):
+        wood = [p for p in cells(s, '/\\|~_', rows=rows) if (p[1] - centre) * side >= gap]
+        if wood:
+            s.click(*min(wood, key=lambda p: abs(p[1] - centre)))
+            s.run(3.5)
+
+    cut((14, 21), -1, 6)  # a shoot on the left
+    cut((14, 21), 1, 4)   # a shoot on the right
+
     # the trunk itself, partway up: the whole crown above it grows back
     trunk = [p for p in cells(s, '/\\|~', rows=(11, 14)) if abs(p[1] - centre) <= 3]
     s.click(*min(trunk, key=lambda p: abs(p[0] - 13)))
-    s.run(6.0)
+    s.run(4.5)
     s.close()
-    write_gif(s, out)
+    write_gif(s, out, tail_seconds=2.0)
 
 
 def record_restart(out):

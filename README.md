@@ -24,7 +24,7 @@ Petals use their own random number generator, so a given `--seed` produces exact
 
 ### Snipping and regrowth (`-n`, `--snip`)
 
-![Clicking a leaf, a side branch and the trunk: each cut regrows differently](docs/snip.gif)
+![Cutting a branch on the left, one on the right and then the trunk: each cut regrows differently](docs/snip.gif)
 
 Turns on the mouse. Click a part of the tree to cut it:
 
@@ -35,7 +35,7 @@ A click counts if it lands within one cell of a character. You can snip while th
 
 Cuts are not saved by `--save`, and each new tree in infinite mode starts uncut.
 
-In the recording above the ring marks each click: first a leaf, then a side branch, then the trunk. The ring is drawn by the recording script, not by cbonsai.
+In the recording above the ring marks each click: a branch on the left, a branch on the right, then the trunk. The ring is drawn by the recording script, not by cbonsai.
 
 `-n` is a flag because mouse reporting changes how the terminal behaves, for example text selection with the mouse usually needs Shift held.
 
