@@ -340,7 +340,7 @@ def record_petals(out):
 
 
 def record_snip(out):
-    s = Session(['-l', '-n', '-t', '0.012', '-s', '5'], caption='cbonsai -ln')
+    s = Session(['-l', '-n', '-t', '0.012', '-s', '11'], caption='cbonsai -ln')
     s.run(6.0)  # let the tree finish growing
     centre = s.cols // 2
 
