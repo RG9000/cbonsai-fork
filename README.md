@@ -1,5 +1,7 @@
 # cbonsai (fork)
 
+> **Note:** the changes in this fork were vibe coded with an AI assistant (Claude), so treat them accordingly and expect rough edges. All credit for cbonsai itself goes to the original author, [John Allbritten](https://gitlab.com/jallbrit/cbonsai), and the contributors to the upstream project. This fork only adds a few features on top of their work.
+
 A personal fork of [cbonsai](https://gitlab.com/jallbrit/cbonsai), the bonsai tree generator for the terminal written in C with `ncurses`. It is not intended to be merged back upstream, so the history is kept but the upstream remote cannot be pushed to.
 
 Everything cbonsai does still works: static and live growth, infinite and screensaver modes, custom leaves and colours, messages, seeds and saved progress. This fork adds two things.
