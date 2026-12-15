@@ -48,6 +48,10 @@ assert_rejects 'rejects incomplete geometry' -g 10
 assert_rejects 'rejects negative geometry' -g -1,10
 assert_rejects 'rejects overflowing geometry' -g 999999999999999999,10
 assert_rejects 'rejects malformed text origin' -T invalid
+assert_contains 'help documents --theme' "$help" '-y, --theme=NAME'
+assert_contains 'theme list shows forest' "$($binary -y list)" 'forest'
+assert_rejects 'rejects unknown theme' -y no-such-theme
+assert_rejects 'rejects theme name with a path' -y ../x
 
 run_in_pty() {
 	command=$1

@@ -28,6 +28,8 @@ _cbonsai()
     '--leaf'
     '-k'
     '--colors'
+    '-y'
+    '--theme'
     '-M'
     '--multiplier'
     '-L'
@@ -55,6 +57,10 @@ _cbonsai()
   case "$prev" in
     -[WC]|--save|--load)
       COMPREPLY=($(compgen -f -- "$cur"))
+      return
+      ;;
+    -y|--theme)
+      COMPREPLY=($(compgen -W "classic forest $(cbonsai --theme list 2>/dev/null | awk 'NR>2{print $1}')" -- "$cur"))
       return
       ;;
     -[twmbTbgckMLs]|--time|--wait|--message|--text-origin|--base|--geometry|--leaf|--colors|--multiplier|--life|--seed)

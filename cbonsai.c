@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <termios.h>
+#include <dirent.h>
 
 #ifndef CBONSAI_VERSION
 #define CBONSAI_VERSION "unknown"
@@ -107,6 +108,19 @@ struct snipState {
 	unsigned long long regrowSeq;
 };
 
+// A colour theme: seven colours, each either a palette index or an RGB value.
+// Slots follow the colour pairs: dark leaves, dark wood, light leaves, light
+// wood, text, pink petals, red petals.
+#define THEME_COLORS 7
+struct themeColor {
+	int rgb;	// 0xRRGGBB, or -1 to use index
+	int index;	// palette index 0-255 when rgb is -1
+};
+
+struct theme {
+	struct themeColor c[THEME_COLORS];
+};
+
 struct config {
 	int restart;
 	int restartRequested;	// Return was pressed: abandon the tree being grown
@@ -144,6 +158,9 @@ struct config {
 	char* text;
 	char* leaves[64];
 	int colors[4];
+	int colorsGiven;	// -k was used: overrides the first four theme colours
+	int useTheme;	// a theme other than the classic colours was chosen
+	struct theme theme;
 	char* saveFile;
 	char* loadFile;
 	struct petalField petalField;
@@ -213,6 +230,8 @@ void snipFree(struct config *conf);
 enum snipResult {snipMiss, snipHit, snipResize};
 int snipClick(struct config *conf, struct ncursesObjects *objects, int y, int x);
 void petalsRestore(struct config *conf, WINDOW* win);
+
+static void initThemePairs(const struct config* conf, int bg);
 
 void quit(struct config *conf, struct ncursesObjects *objects, int returnCode) {
 	snipFree(conf);
@@ -293,6 +312,9 @@ void printHelp(void) {
 	        "  -k, --color=LIST       list of 4 comma-delimited color indices (0-255) for\n"
 	        "                           each of dark leaves, dark wood, light leaves, and\n"
 	        "                           light wood, in that order [default: 2,3,10,11]\n"
+	        "  -y, --theme=NAME       colour theme: classic, forest, or a file in\n"
+	        "                           ~/.config/cbonsai/themes/NAME.theme; 'list' shows\n"
+	        "                           them [default: classic]; -k overrides its tree colours\n"
 	        "  -M, --multiplier=INT   branch multiplier; higher -> more\n"
 	        "                           branching (0-20) [default: 5]\n"
 	        "  -L, --life=INT         life; higher -> more growth (0-200) [default: 32]\n"
@@ -1440,6 +1462,9 @@ void init(struct config *conf, struct ncursesObjects *objects, int resizing) {
 			int bg = COLOR_BLACK;
 			if (use_default_colors() != ERR) bg = -1;
 
+			if (conf->useTheme) {
+				initThemePairs(conf, bg);
+			} else {
 			// initialize color pairs
 			int warnedAlready = 0;
 			for(int id = 1; id <= 4; id++) {
@@ -1476,6 +1501,7 @@ void init(struct config *conf, struct ncursesObjects *objects, int resizing) {
 			else {
 				init_pair(6, 218, bg);
 				init_pair(7, 196, bg);
+			}
 			}
 		} else {
 			printf("%s", "Warning: terminal does not have color support.\n");
@@ -1615,6 +1641,198 @@ void printstdscr(void) {
 	}
 
 	printf("\033[0m\n");
+}
+
+// ---- themes ----
+
+static const char* const themeKeys[THEME_COLORS] = {
+	"leaf_dark", "wood_dark", "leaf_light", "wood_light", "text", "petal_pink", "petal_red"
+};
+
+// The classic colours, as palette indices (text and petals are the 256-colour ones).
+static const struct theme themeClassic = {{
+	{-1, 2}, {-1, 3}, {-1, 10}, {-1, 11}, {-1, 8}, {-1, 218}, {-1, 196}
+}};
+
+// Built in: the Forest palette used across this machine's terminal setup.
+static const struct theme themeForest = {{
+	{0x7fbf4d, 0}, {-1, 94}, {0xa6e05a, 0}, {0xd9b45a, 0},
+	{0x3f5f52, 0}, {0xe8a0b8, 0}, {0xe0694f, 0}
+}};
+
+static int themeNameValid(const char* name) {
+	size_t n = strlen(name);
+	if (n == 0 || n > 40) return 0;
+	for (size_t i = 0; i < n; i++)
+		if (!isalnum((unsigned char)name[i]) && name[i] != '-' && name[i] != '_') return 0;
+	return 1;
+}
+
+// Directory holding user themes: $XDG_CONFIG_HOME/cbonsai/themes or ~/.config/cbonsai/themes.
+static int themeDir(char* out, size_t size) {
+	const char* xdg = getenv("XDG_CONFIG_HOME");
+	const char* home = getenv("HOME");
+	int n;
+	if (xdg && *xdg) n = snprintf(out, size, "%s/cbonsai/themes", xdg);
+	else if (home && *home) n = snprintf(out, size, "%s/.config/cbonsai/themes", home);
+	else return 0;
+	return n > 0 && (size_t)n < size;
+}
+
+// Parse "#rrggbb" or a palette index 0-255. Returns 1 on success.
+static int parseThemeColor(const char* text, struct themeColor* out) {
+	if (text[0] == '#') {
+		if (strlen(text) != 7) return 0;
+		for (int i = 1; i < 7; i++) if (!isxdigit((unsigned char)text[i])) return 0;
+		out->rgb = (int)strtol(text + 1, NULL, 16);
+		out->index = 0;
+		return 1;
+	}
+	char* end;
+	errno = 0;
+	long v = strtol(text, &end, 10);
+	if (end == text || *end != '\0' || errno == ERANGE || v < 0 || v > 255) return 0;
+	out->rgb = -1;
+	out->index = (int)v;
+	return 1;
+}
+
+// Load a theme file; keys it does not set keep the classic colours.
+// Returns 0 on success, otherwise prints an error and returns -1.
+static int loadThemeFile(const char* path, const char* name, struct theme* theme) {
+	FILE* f = fopen(path, "r");
+	if (!f) {
+		printf("error: unknown theme '%s' (try --theme list)\n", name);
+		return -1;
+	}
+	*theme = themeClassic;
+	char line[256];
+	int lineNo = 0;
+	while (fgets(line, sizeof(line), f)) {
+		lineNo++;
+		char* p = line;
+		while (isspace((unsigned char)*p)) p++;
+		if (*p == '\0' || *p == '#') continue;
+		char* eq = strchr(p, '=');
+		if (!eq) {
+			printf("error: %s:%d: expected key = value\n", path, lineNo);
+			fclose(f);
+			return -1;
+		}
+		*eq = '\0';
+		char* key = p;
+		char* value = eq + 1;
+		char* e = key + strlen(key);
+		while (e > key && isspace((unsigned char)e[-1])) *--e = '\0';
+		while (isspace((unsigned char)*value)) value++;
+		e = value + strlen(value);
+		while (e > value && isspace((unsigned char)e[-1])) *--e = '\0';
+		int slot = -1;
+		for (int i = 0; i < THEME_COLORS; i++)
+			if (strcmp(key, themeKeys[i]) == 0) slot = i;
+		if (slot < 0) {
+			printf("error: %s:%d: unknown key '%s'\n", path, lineNo, key);
+			fclose(f);
+			return -1;
+		}
+		if (!parseThemeColor(value, &theme->c[slot])) {
+			printf("error: %s:%d: invalid colour '%s' (use #rrggbb or 0-255)\n", path, lineNo, value);
+			fclose(f);
+			return -1;
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
+// Resolve --theme NAME. "classic" leaves useTheme off. Returns 0 on success.
+static int selectTheme(struct config* conf, const char* name) {
+	if (strcmp(name, "classic") == 0) {
+		conf->useTheme = 0;
+		return 0;
+	}
+	if (strcmp(name, "forest") == 0) {
+		conf->theme = themeForest;
+		conf->useTheme = 1;
+		return 0;
+	}
+	char dir[PATH_MAX];
+	char path[PATH_MAX];
+	if (!themeNameValid(name)) {
+		printf("error: invalid theme name: '%s'\n", name);
+		return -1;
+	}
+	if (!themeDir(dir, sizeof(dir)) || snprintf(path, sizeof(path), "%s/%s.theme", dir, name) >= (int)sizeof(path)) {
+		printf("error: cannot locate the theme directory\n");
+		return -1;
+	}
+	if (loadThemeFile(path, name, &conf->theme) != 0) return -1;
+	conf->useTheme = 1;
+	return 0;
+}
+
+static void listThemes(void) {
+	printf("classic  (built in, the default)\nforest   (built in)\n");
+	char dir[PATH_MAX];
+	if (!themeDir(dir, sizeof(dir))) return;
+	DIR* d = opendir(dir);
+	if (!d) return;
+	struct dirent* ent;
+	while ((ent = readdir(d)) != NULL) {
+		size_t n = strlen(ent->d_name);
+		if (n > 6 && strcmp(ent->d_name + n - 6, ".theme") == 0) {
+			char base[256];
+			snprintf(base, sizeof(base), "%.*s", (int)(n - 6), ent->d_name);
+			if (themeNameValid(base)) printf("%s  (%s/%s)\n", base, dir, ent->d_name);
+		}
+	}
+	closedir(d);
+}
+
+// Closest xterm-256 palette index (6x6x6 cube or grey ramp) to 0xRRGGBB.
+static int nearest256(int rgb) {
+	static const int levels[6] = {0, 95, 135, 175, 215, 255};
+	int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+	int best = 16, bestDist = INT_MAX;
+	int comp[3] = {r, g, b}, cube[3] = {0, 0, 0};
+	for (int k = 0; k < 3; k++) {
+		int bd = INT_MAX;
+		for (int i = 0; i < 6; i++) {
+			int d = abs(comp[k] - levels[i]);
+			if (d < bd) { bd = d; cube[k] = i; }
+		}
+	}
+	best = 16 + 36 * cube[0] + 6 * cube[1] + cube[2];
+	bestDist = 0;
+	for (int k = 0; k < 3; k++) {
+		int d = comp[k] - levels[cube[k]];
+		bestDist += d * d;
+	}
+	// a clearly coloured value must not collapse to a grey
+	int hi = r > g ? (r > b ? r : b) : (g > b ? g : b);
+	int lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+	if (hi - lo > 20) return best;
+	for (int i = 0; i < 24; i++) {
+		int v = 8 + 10 * i;
+		int d = (r - v) * (r - v) + (g - v) * (g - v) + (b - v) * (b - v);
+		if (d < bestDist) { bestDist = d; best = 232 + i; }
+	}
+	return best;
+}
+
+// Set colour pairs 1-7 from a theme. RGB colours use the nearest standard
+// 256-colour palette entry: redefining palette slots is not honoured by every
+// terminal (it leaves the slots at their default light greys).
+static void initThemePairs(const struct config* conf, int bg) {
+	for (int i = 0; i < THEME_COLORS; i++) {
+		int idx;
+		const struct themeColor* c = &conf->theme.c[i];
+		if (conf->colorsGiven && i < 4) idx = conf->colors[i];
+		else if (c->rgb < 0) idx = c->index;
+		else idx = nearest256(c->rgb);
+		if (COLORS < 256) idx %= 8;
+		init_pair(i + 1, idx, bg);
+	}
 }
 
 char* createDefaultCachePath(void) {
@@ -1760,6 +1978,7 @@ int main(int argc, char* argv[]) {
 		{"geometry", required_argument, NULL, 'g'},
 		{"leaf", required_argument, NULL, 'c'},
 		{"colors", required_argument, NULL, 'k'},
+		{"theme", required_argument, NULL, 'y'},
 		{"multiplier", required_argument, NULL, 'M'},
 		{"life", required_argument, NULL, 'L'},
 		{"snip", no_argument, NULL, 'n'},
@@ -1779,11 +1998,12 @@ int main(int argc, char* argv[]) {
 
 	char leavesInput[128] = "&";
 	char colorsInput[128] = "2,3,10,11";
+	char themeInput[64] = "classic";
 
 	// parse arguments
 	int option_index = 0;
 	int c;
-	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:npPRs:C:W:vVh", long_options, &option_index)) != -1) {
+	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:y:M:L:npPRs:C:W:vVh", long_options, &option_index)) != -1) {
 		switch (c) {
 		case 'l':
 			conf.live = 1;
@@ -1867,6 +2087,15 @@ int main(int argc, char* argv[]) {
 		case 'k':
 			strncpy(colorsInput, optarg, sizeof(colorsInput) - 1);
 			colorsInput[sizeof(colorsInput) - 1] = '\0';
+			conf.colorsGiven = 1;
+			break;
+		case 'y':
+			if (strcmp(optarg, "list") == 0) {
+				listThemes();
+				quit(&conf, &objects, 0);
+			}
+			strncpy(themeInput, optarg, sizeof(themeInput) - 1);
+			themeInput[sizeof(themeInput) - 1] = '\0';
 			break;
 		case 'M':
 			if (strtold(optarg, NULL) != 0) conf.multiplier = strtod(optarg, NULL);
@@ -1979,6 +2208,8 @@ int main(int argc, char* argv[]) {
 			return 0;
 		}
 	}
+
+	if (selectTheme(&conf, themeInput) != 0) quit(&conf, &objects, 1);
 
 	// delimit leaves on "," and add each token to the leaves[] list
 	char *token = strtok(leavesInput, ",");

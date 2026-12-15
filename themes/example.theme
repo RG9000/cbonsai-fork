@@ -1,0 +1,10 @@
+# Example cbonsai theme. Copy to ~/.config/cbonsai/themes/NAME.theme and
+# run: cbonsai --theme NAME
+# Colours are #rrggbb or a palette index 0-255; omitted keys keep the classic colour.
+leaf_dark   = #5c8f37
+wood_dark   = #6b4f2f
+leaf_light  = #a6e05a
+wood_light  = #d9b45a
+text        = #3f5f52
+petal_pink  = #e8a0b8
+petal_red   = #e0694f

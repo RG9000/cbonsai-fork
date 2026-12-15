@@ -48,6 +48,12 @@ cbonsai is a beautifully random bonsai tree generator.
 	list of 4 comma-delimited color indices (0-255) for each of dark leaves, dark wood,
 	light leaves, and light wood, in that order [default: 2,3,10,11]
 
+*-y*, *--theme*=_NAME_
+	colour theme: _classic_ (default), _forest_, or a file at
+	~/.config/cbonsai/themes/_NAME_.theme with lines of _key = colour_ (keys: leaf_dark,
+	wood_dark, leaf_light, wood_light, text, petal_pink, petal_red; colour: #rrggbb or
+	0-255). _list_ shows the available themes. *-k* overrides the tree colours
+
 *-M*, *--multiplier*=_INT_
 	branch multiplier; higher -> more branching (0-20) [default: 5]
 

@@ -83,6 +83,9 @@ Options:
   -k, --color=LIST       list of 4 comma-delimited color indices (0-255) for
                            each of dark leaves, dark wood, light leaves, and
                            light wood, in that order [default: 2,3,10,11]
+  -y, --theme=NAME       colour theme: classic, forest, or a file in
+                           ~/.config/cbonsai/themes/NAME.theme; 'list' shows
+                           them [default: classic]; -k overrides its tree colours
   -M, --multiplier=INT   branch multiplier; higher -> more
                            branching (0-20) [default: 5]
   -L, --life=INT         life; higher -> more growth (0-200) [default: 32]
@@ -121,7 +124,7 @@ The GIFs in `docs/` are recorded from the real program by a script, so they can 
 ```bash
 sudo apt install python3-pil     # the only dependency
 make
-python3 docs/record_gifs.py      # or: petals, snip, restart
+python3 docs/record_gifs.py      # or: petals, snip, restart, forest
 ```
 
 It runs `./cbonsai` in a pseudo-terminal, replays a scripted session (clicks and key presses included), follows the terminal output into a colour screen grid and renders each frame with Pillow. The command caption, click rings and the Return key badge are overlays added by the script. Colours use the script's own palette rather than your terminal's.
@@ -135,3 +138,33 @@ A regrown branch is grown with a separate random stream seeded from the cell it 
 ## Credits and licence
 
 cbonsai is by [John Allbritten](https://gitlab.com/jallbrit/cbonsai) and contributors, itself a port of [bonsai.sh](https://gitlab.com/jallbrit/bonsai.sh). This fork keeps the upstream history and its licence, the GNU General Public License v3.0, in `LICENSE`. Changes in this fork are marked by the commit history.
+
+
+## Themes (fork addition)
+
+![The built-in forest theme on a Forest-coloured terminal, with petals falling](docs/forest.gif)
+
+`-y NAME` / `--theme=NAME` picks a colour theme. `classic` (the default) is the
+original look, which follows your terminal's palette. `forest` is built in: moss
+and lime leaves, bark-brown and gold wood. `cbonsai --theme list` shows every
+theme, including your own.
+
+Your own themes are plain text files at `~/.config/cbonsai/themes/NAME.theme`
+(or `$XDG_CONFIG_HOME/cbonsai/themes/`). Each line is `key = colour`, `#` at the
+start of a line is a comment, and any key you leave out keeps its classic colour.
+A colour is `#rrggbb` or a palette index 0-255:
+
+```
+leaf_dark   = #7fbf4d
+wood_dark   = #6b4f2f
+leaf_light  = #a6e05a
+wood_light  = #d9b45a
+text        = #3f5f52
+petal_pink  = #e8a0b8
+petal_red   = #e0694f
+```
+
+`#rrggbb` colours are mapped to the nearest of the 256 standard terminal colours (so
+they work in any terminal, but are approximate). `-k` still
+overrides the four tree colours of any theme. An example is in
+`themes/example.theme`.

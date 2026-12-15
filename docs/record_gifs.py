@@ -5,7 +5,7 @@ Runs the real ./cbonsai in a pseudo-terminal, replays a scripted session
 (including simulated mouse clicks and key presses), interprets the terminal
 output into a coloured screen grid and renders each frame with Pillow.
 
-    make && python3 docs/record_gifs.py [petals|snip|restart ...]
+    make && python3 docs/record_gifs.py [petals|snip|restart|forest ...]
 
 Needs Pillow (python3-pil). Overlays that are not part of cbonsai's own output
 - the command caption, click rings and the Return key badge - are drawn by this
@@ -43,13 +43,27 @@ ANSI = [  # 0-15
 ]
 
 
-def color_for(index, bold):
+def hexrgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+# The Forest terminal colour scheme (same as the starship/fastfetch theme).
+FOREST = {
+    'bg': hexrgb('#0F2A22'), 'fg': hexrgb('#E4EFD8'), 'caption': hexrgb('#9FB5A5'),
+    'ansi': [hexrgb(h) for h in (
+        '#1A3A30', '#E0694F', '#7FBF4D', '#D9B45A', '#4F8FB0', '#B07A9E', '#3F9C8F', '#C9D8BF',
+        '#3F5F52', '#F08A70', '#A6E05A', '#F1E6A8', '#7FB8D6', '#D29CC0', '#6FD0BF', '#F2F8E8')],
+}
+DEFAULT = {'bg': BG, 'fg': FG, 'caption': (130, 130, 145), 'ansi': ANSI}
+
+
+def color_for(index, bold, scheme=DEFAULT):
     if index is None:
-        return FG
+        return scheme['fg']
     if bold and index < 8:
         index += 8
     if index < 16:
-        return ANSI[index]
+        return scheme['ansi'][index]
     if index < 232:
         index -= 16
         steps = [0, 95, 135, 175, 215, 255]
@@ -213,8 +227,8 @@ class Screen:
 
 
 class Session:
-    def __init__(self, args, rows=28, cols=80, caption=''):
-        self.rows, self.cols, self.caption = rows, cols, caption
+    def __init__(self, args, rows=28, cols=80, caption='', scheme=DEFAULT):
+        self.rows, self.cols, self.caption, self.scheme = rows, cols, caption, scheme
         self.screen = Screen(rows, cols)
         self.frames = []  # (snapshot, overlays)
         self.overlays = []  # dicts with kind, birth, ...
@@ -273,17 +287,17 @@ def load_font():
     raise SystemExit('no monospace font found')
 
 
-def render(frame, font, caption, rows, cols):
+def render(frame, font, caption, rows, cols, scheme=DEFAULT):
     snapshot, overlays = frame
-    img = Image.new('RGB', (cols * CELL_W, rows * CELL_H), BG)
+    img = Image.new('RGB', (cols * CELL_W, rows * CELL_H), scheme['bg'])
     draw = ImageDraw.Draw(img)
     for y, row in enumerate(snapshot):
         for x, (ch, fg, bold) in enumerate(row):
             if ch != ' ':
-                draw.text((x * CELL_W, y * CELL_H), ch, font=font, fill=color_for(fg, bold))
+                draw.text((x * CELL_W, y * CELL_H), ch, font=font, fill=color_for(fg, bold, scheme))
 
     if caption:
-        draw.text((CELL_W, 4), caption, font=font, fill=(130, 130, 145))
+        draw.text((CELL_W, 4), caption, font=font, fill=scheme['caption'])
 
     for o in overlays:
         if o['kind'] == 'click':
@@ -304,7 +318,7 @@ def render(frame, font, caption, rows, cols):
 
 def write_gif(session, path, tail_seconds=1.5):
     font = load_font()
-    images = [render(f, font, session.caption, session.rows, session.cols) for f in session.frames]
+    images = [render(f, font, session.caption, session.rows, session.cols, session.scheme) for f in session.frames]
     # one shared palette keeps colours steady from frame to frame
     sample = images[::max(1, len(images) // 12)]
     montage = Image.new('RGB', (images[0].width, images[0].height * len(sample)))
@@ -334,6 +348,14 @@ def cells(session, chars, rows=None):
 
 def record_petals(out):
     s = Session(['-l', '-P', '-t', '0.02', '-s', '5'], caption='cbonsai -lP')
+    s.run(13.0)
+    s.close()
+    write_gif(s, out)
+
+
+def record_forest(out):
+    s = Session(['-l', '-P', '-y', 'forest', '-t', '0.02', '-s', '5'],
+                caption='cbonsai -lP --theme forest', scheme=FOREST)
     s.run(13.0)
     s.close()
     write_gif(s, out)
@@ -374,7 +396,7 @@ def record_restart(out):
     write_gif(s, out)
 
 
-SCENES = {'petals': record_petals, 'snip': record_snip, 'restart': record_restart}
+SCENES = {'forest': record_forest, 'petals': record_petals, 'snip': record_snip, 'restart': record_restart}
 
 if __name__ == '__main__':
     names = sys.argv[1:] or list(SCENES)
