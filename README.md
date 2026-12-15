@@ -1,185 +1,107 @@
-# cbonsai
+# cbonsai (fork)
 
-<img src="https://i.imgur.com/rnqJx3P.gif" align="right" width="400px">
+A personal fork of [cbonsai](https://gitlab.com/jallbrit/cbonsai), the bonsai tree generator for the terminal written in C with `ncurses`. It is not intended to be merged back upstream, so the history is kept but the upstream remote cannot be pushed to.
 
-`cbonsai` is a bonsai tree generator, written in `C` using `ncurses`. It intelligently creates, colors, and positions a bonsai tree, and is entirely configurable via CLI options-- see [usage](#usage). There are 2 modes of operation: `static` (see finished bonsai tree), and `live` (see growth step-by-step).
+Everything cbonsai does still works: static and live growth, infinite and screensaver modes, custom leaves and colours, messages, seeds and saved progress. This fork adds two things.
 
-`cbonsai` is always looking for ideas for improvement- feel free to open an issue if you've got an idea or a bug!
+## What's new
 
-<br>
-<br>
-<br>
-<br>
-<br>
-<br>
+### Falling petals (`-P`, `--petals`)
 
-## Installation
+Pink and red petals drift down from the top of the window while the tree grows. They fall at different speeds and sway as they go, and they keep falling after the tree is finished and between trees in infinite mode. `-P` implies live mode (`-l`).
 
-<a href="https://repology.org/project/cbonsai/versions">
-    <img src="https://repology.org/badge/vertical-allrepos/cbonsai.svg" alt="Packaging status" align="right">
-</a>
+Petals use their own random number generator, so a given `--seed` produces exactly the same tree with or without them.
 
-`cbonsai` is available in multiple repositories. Check the repology chart to the right to see if `cbonsai` is packaged for your system. A big thank you to all the people who packaged `cbonsai`! In addition to what repology shows, `cbonsai` is also available in these repositories:
+### Snipping and regrowth (`-n`, `--snip`)
 
-* [Fedora copr](https://copr.fedorainfracloud.org/) as `keefle/cbonsai` (Thanks Mohammad Kefah)
-* [Snap](https://github.com/Tsu-gu/cbonsai-snap) as `cbonsai-snap` (Thanks @Tsu-gu)
+Turns on the mouse. Click a part of the tree to cut it:
 
-If no package exists for your system/distribution, you'll have to use the [manual](https://gitlab.com/jallbrit/cbonsai#manual) install instructions. Below are some more specific instructions for some platforms.
+- **Leaf:** only that leaf is removed.
+- **Branch:** that piece of wood is removed along with everything that grows beyond it, and a new branch then grows from the cut. It has the same kind and size as the one you cut, but a different shape each time.
 
-### MacOS
+A click counts if it lands within one cell of a character. You can snip while the tree is still growing, snip regrown wood again, and resize the window without losing your cuts. The regrown branches come back identical after a resize.
 
-You may install `cbonsai` using [Homebrew](https://brew.sh):
+Cuts are not saved by `--save`, and each new tree in infinite mode starts uncut.
 
-```bash
-brew install cbonsai
-```
+`-n` is a flag because mouse reporting changes how the terminal behaves, for example text selection with the mouse usually needs Shift held.
 
-You may also install `cbonsai` using [MacPorts](https://www.macports.org). Simply install MacPorts, then issue the following commands:
+## Building
+
+You need a C compiler, `make`, and the ncurses development files.
 
 ```bash
-sudo port selfupdate
-sudo port install cbonsai
+# Debian / Ubuntu
+sudo apt install build-essential libncurses-dev
+
+# Fedora
+sudo dnf install ncurses-devel
+
+git clone <this repository> cbonsai-fork
+cd cbonsai-fork
+make
+./cbonsai -li -P -n
 ```
 
-### Manual
-
-You'll need to have a working `ncursesw`/`ncurses` library.
-
-* Debian: `sudo apt install libncursesw5-dev`
-* Fedora: `sudo dnf install ncursesw5-devel`
-* MacOS: Follow the [Manual](#manual) installation, but if you install `ncurses` via homebrew, you may see this:
-    ```
-    For pkg-config to find ncurses you may need to set:
-    set -gx PKG_CONFIG_PATH "/usr/local/opt/ncurses/lib/pkgconfig"
-    ```
-    * You may need to follow these instructions before running `make install`. If you are having trouble installing on MacOS, try reading [this issue](https://gitlab.com/jallbrit/cbonsai/-/issues/10).
-
-After dependencies are met, you can install:
-
-```bash
-git clone https://gitlab.com/jallbrit/cbonsai
-cd cbonsai
-
-# install for this user
-make install PREFIX=~/.local
-
-# install for all users
-sudo make install
-```
+To install, run `make install PREFIX=~/.local` for your own user or `sudo make install` for everyone. The man page needs `scdoc`; without it the build still works but skips the man page.
 
 ## Usage
 
 ```
 Usage: cbonsai [OPTION]...
 
-cbonsai is a beautifully random bonsai tree generator.
-
 Options:
-  -l, --live             Live mode: show each step of growth
-  -t, --time=TIME        In live mode, wait TIME secs between
+  -l, --live             live mode: show each step of growth
+  -t, --time=TIME        in live mode, wait TIME secs between
                            steps of growth (must be larger than 0) [default: 0.03]
-  -i, --infinite         Infinite mode: keep growing trees
-  -w, --wait=TIME        In infinite mode, wait TIME between each tree
+  -i, --infinite         infinite mode: keep growing trees
+  -w, --wait=TIME        in infinite mode, wait TIME between each tree
                            generation [default: 4.00]
-  -S, --screensaver      Screensaver mode; equivalent to -li and
+  -S, --screensaver      screensaver mode; equivalent to -li and
                            quit on any keypress
-  -m, --message=STR      Attach message next to the tree
+  -m, --message=STR      attach message next to the tree
   -T, --text-origin=ROW,COL
                            display text from stdin at row ROW, column COL
-  -b, --base=INT         Ascii-art plant base to use, 0 is none
   -g, --geometry=ROW,COL
                            place the plant base at row ROW, column COL
-  -c, --leaf=LIST        List of comma-delimited strings randomly chosen
-                           for leaves
+  -b, --base=INT         ascii-art plant base to use, 0 is none
+  -c, --leaf=LIST        list of comma-delimited strings randomly chosen
+                           for leaves [default: &]
   -k, --color=LIST       list of 4 comma-delimited color indices (0-255) for
                            each of dark leaves, dark wood, light leaves, and
                            light wood, in that order [default: 2,3,10,11]
   -M, --multiplier=INT   branch multiplier; higher -> more
                            branching (0-20) [default: 5]
-  -L, --life=INT         Life; higher -> more growth (0-200) [default: 32]
-  -p, --print            Print tree to terminal when finished
-  -s, --seed=INT         Seed random number generator
-  -W, --save=FILE        Save progress to file [default: $XDG_CACHE_HOME/cbonsai or $HOME/.cache/cbonsai]
-  -C, --load=FILE        Load progress from file [default: $XDG_CACHE_HOME/cbonsai]
-  -v, --verbose          Increase output verbosity
-  -h, --help             Show help
-  -V, --version          Show version
+  -L, --life=INT         life; higher -> more growth (0-200) [default: 32]
+  -n, --snip             click a leaf to snip it off, or a branch to snip it off
+                           and let it regrow differently
+  -P, --petals           let pink and red petals fall while the tree grows
+                           (implies -l)
+  -p, --print            print tree to terminal when finished
+  -s, --seed=INT         seed random number generator
+  -W, --save=FILE        save progress to file [default: $XDG_CACHE_HOME/cbonsai or $HOME/.cache/cbonsai]
+  -C, --load=FILE        load progress from file [default: $XDG_CACHE_HOME/cbonsai]
+  -v, --verbose          increase output verbosity
+  -h, --help             show help
+  -V, --version          show version
 ```
 
-## Tips
-
-### Screensaver Mode
-
-Try out `-S/--screensaver` mode! As the help message states, it activates the `--live` and `--infinite` modes, quits upon any keypress, also saves/loads using the default cache file (`~/.cache/cbonsai`). This means:
-
-* When you start `cbonsai` with `--screensaver`, a tree (including its seed and progress) is loaded from the default cache file.
-* When you quit `cbonsai` and `--screensaver` was on, the current tree being generated (including its seed and progress) is written to the default cache file.
-
-This is helpful for a situations like the following: let's say you're growing a really big tree, really slowly:
+A few combinations to try:
 
 ```bash
-$ cbonsai --life 40 --multiplier 5 --time 20 --screensaver
+./cbonsai -li -P                 # endless trees with falling petals
+./cbonsai -li -P -n              # the same, and you can cut the tree with the mouse
+./cbonsai -l -n -M 8 -L 40       # a bigger, bushier tree to snip
+./cbonsai -S -P                  # petals in screensaver mode (any key quits)
 ```
 
-Normally, when you quite `cbonsai` (e.g. by you hitting `q` or `ctrl-c`), you would lose all progress on that tree. However, by specifying `--screensaver`, the tree is automatically saved to a cache file upon quitting. The next time you run that exact same screensaver command:
+Quit with `q` (or any key in screensaver mode).
 
-```bash
-$ cbonsai --life 40 --multiplier 5 --time 20 --screensaver
-```
+## How it works
 
-The tree is automatically loaded from the cache file! And, since infinite mode is automatically turned on, it will finish the cached tree and just keep generating more. When you quit `cbonsai` again, the tree is once again written to the cache file for next time.
+The tree is grown step by step from a seeded random number generator, so a seed always gives the same tree. This fork records every cell it draws, along with the cell it grew from, which is what makes clicking possible: a cut removes a cell and everything descended from it. Cells have stable identities, so cuts can be replayed after a window resize.
 
-Keep in mind that only the seed and number of branches are written to the cache file, so if you want to continue a previously generated tree, make sure you re-specify any other options you may have changed.
+A regrown branch is grown with a separate random stream seeded from the cell it replaces. That is why it differs from the branch it replaced while leaving the rest of the tree untouched.
 
-### Add to `.bashrc`
+## Credits and licence
 
-For a new bonsai tree every time you open a terminal, just add the following to the end of your `~/.bashrc`:
-
-```bash
-cbonsai -p
-```
-
-Notice it uses the print mode, so that you can immediately start typing commands below the bonsai tree.
-
-### Infinite Mode With `fortune` or Similar
-
-If you want to run `cbonsai --infinite --message $(fortune)`, you'll quickly notice that `fortune` only runs once, and the same message is on each tree. What if you could run `fortune` each time, for a fresh message? Or some other program that gives you text?
-
-`cbonsai` does not include an "--exec" feature, but you can emulate this functionality by wrapping `cbonsai` in a bash script, like the one below:
-
-```bash
-#!/bin/bash
-WAITTIME=15
-
-clear
-
-while true; do
-	echo -ne "\e[?25l"
-	timeout -f "$WAITTIME" ./cbonsai -m "$(fortune)"    # --live also works
-	echo -ne "\e[?25l"
-	sleep 2
-done
-```
-
-This script uses an ANSI escape sequence to hide the cursor, then runs `cbonsai`, using `timeout` to kill the process after `$WAITTIME` seconds. Then, it sleeps for 2 seconds, and starts another tree.
-
-It's also possible to place the bonsai next to some text from STDIN. For example:
-```bash
-# Get and format the text
-t=$(./cbonsai -h | sed 's/^/    /g')
-
-# Show the text with a bonsai next to it at the bottom of the terminal window.
-echo "$t" | ./cbonsai -p -T $((LINES - $(echo -n "$t" | wc -l))),0 -g 0,120
-```
-
-## How it Works
-
-`cbonsai` starts by drawing the base onto the screen, which is basically just a static string of characters. To generate the actual tree, `cbonsai` uses a ~~bunch of if statements~~ homemade algorithm to decide how the tree should grow every step. Shoots to the left and right are generated as the main trunk grows. As any branch dies, it branches out into a bunch of leaves.
-
-`cbonsai` has rules for which character and color it should use for each tiny branch piece, depending on things like what type of branch it is and what direction it's facing.
-
-The algorithm is tweaked to look best at the default size, so larger sized trees may not be as bonsai-like.
-
-## Inspiration
-
-This project wouldn't be here if it weren't for its *roots*! `cbonsai` is a newer version of [bonsai.sh](https://gitlab.com/jallbrit/bonsai.sh), which was written in `bash` and was itself a port of [this bonsai tree generator](https://avelican.github.io/bonsai/) written in `javascript`.
+cbonsai is by [John Allbritten](https://gitlab.com/jallbrit/cbonsai) and contributors, itself a port of [bonsai.sh](https://gitlab.com/jallbrit/bonsai.sh). This fork keeps the upstream history and its licence, the GNU General Public License v3.0, in `LICENSE`. Changes in this fork are marked by the commit history.
