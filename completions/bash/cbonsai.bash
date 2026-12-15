@@ -36,6 +36,8 @@ _cbonsai()
     '--snip'
     '-P'
     '--petals'
+    '-R'
+    '--restart'
     '-p'
     '--print'
     '-s'

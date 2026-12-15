@@ -6,6 +6,10 @@ Everything cbonsai does still works: static and live growth, infinite and screen
 
 ## What's new
 
+### Keep the tree until you restart it (`-R`, `--restart`)
+
+The finished tree stays on screen until you press Return, which grows a new one. Other keys are ignored and `q` quits. It implies infinite mode, so there is no timer to wait for.
+
 ### Falling petals (`-P`, `--petals`)
 
 Pink and red petals drift down from the top of the window while the tree grows. They fall at different speeds and sway as they go, and they keep falling after the tree is finished and between trees in infinite mode. `-P` implies live mode (`-l`).
@@ -76,6 +80,8 @@ Options:
                            and let it regrow differently
   -P, --petals           let pink and red petals fall while the tree grows
                            (implies -l)
+  -R, --restart          keep each finished tree on screen until Return is
+                           pressed, then grow a new one (implies -i)
   -p, --print            print tree to terminal when finished
   -s, --seed=INT         seed random number generator
   -W, --save=FILE        save progress to file [default: $XDG_CACHE_HOME/cbonsai or $HOME/.cache/cbonsai]
@@ -89,6 +95,7 @@ A few combinations to try:
 
 ```bash
 ./cbonsai -li -P                 # endless trees with falling petals
+./cbonsai -lR -M 8 -L 40         # a tree that stays until you press Return
 ./cbonsai -li -P -n              # the same, and you can cut the tree with the mouse
 ./cbonsai -l -n -M 8 -L 40       # a bigger, bushier tree to snip
 ./cbonsai -S -P                  # petals in screensaver mode (any key quits)

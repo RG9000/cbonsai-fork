@@ -108,6 +108,7 @@ struct snipState {
 };
 
 struct config {
+	int restart;
 	int regrowMode;	// 0 normal growth, 1 animated regrowth, 2 silent regrowth (replay)
 	struct counters *counters;
 	int snip;
@@ -298,6 +299,8 @@ void printHelp(void) {
 	        "                           and let it regrow differently\n"
 	        "  -P, --petals           let pink and red petals fall while the tree grows\n"
 	        "                           (implies -l)\n"
+	        "  -R, --restart          keep each finished tree on screen until Return is\n"
+	        "                           pressed, then grow a new one (implies -i)\n"
 	        "  -p, --print            print tree to terminal when finished\n"
 	        "  -s, --seed=INT         seed random number generator\n"
 	        "  -W, --save=FILE        save progress to file [default: $XDG_CACHE_HOME/cbonsai or $HOME/.cache/cbonsai]\n"
@@ -904,7 +907,8 @@ void petalsAdvance(struct config *conf, WINDOW* win) {
 }
 
 // Wait up to `seconds` for input, with petals falling meanwhile. Snip clicks are
-// handled on the spot and do not extend the wait.
+// handled on the spot and do not extend the wait. In restart mode there is no
+// deadline: only Return ends the wait.
 int waitForInput(struct config *conf, struct ncursesObjects *objects, double seconds) {
 	struct timespec start, now;
 	clock_gettime(CLOCK_MONOTONIC, &start);
@@ -912,19 +916,25 @@ int waitForInput(struct config *conf, struct ncursesObjects *objects, double sec
 	if (frameMs < 1) frameMs = 1;
 
 	while (true) {
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		double remaining = seconds - ((now.tv_sec - start.tv_sec) + (now.tv_nsec - start.tv_nsec) / 1e9);
-		if (remaining <= 0) return inputContinue;
-
-		int waitMs = remaining * 1000 + 1;
-		if (conf->petalsEnabled && waitMs > frameMs) waitMs = frameMs;
+		int waitMs = conf->petalsEnabled ? frameMs : 100;	// poll so resizes are noticed
+		if (!conf->restart) {
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			double remaining = seconds - ((now.tv_sec - start.tv_sec) + (now.tv_nsec - start.tv_nsec) / 1e9);
+			if (remaining <= 0) return inputContinue;
+			waitMs = remaining * 1000 + 1;
+			if (conf->petalsEnabled && waitMs > frameMs) waitMs = frameMs;
+		}
 		timeout(waitMs);
 
 		int key = wgetch(stdscr);
 		int input = classifyKey(conf, objects, key);
 		if (input == inputResize || input == inputQuit) return input;
 		if (input == inputHandled) continue;
-		if (key != ERR) return inputContinue;
+		if (key != ERR) {
+			if (!conf->restart || key == '\n' || key == '\r' || key == KEY_ENTER)
+				return inputContinue;
+			continue;
+		}
 
 		if (conf->petalsEnabled) {
 			petalsAdvance(conf, objects->treeWin);
@@ -1684,6 +1694,7 @@ int main(int argc, char* argv[]) {
 	signal(SIGWINCH, markResize);
 
 	struct config conf = {
+		.restart = 0,
 		.snip = 0,
 		.petalsEnabled = 0,
 		.live = 0,
@@ -1734,6 +1745,7 @@ int main(int argc, char* argv[]) {
 		{"life", required_argument, NULL, 'L'},
 		{"snip", no_argument, NULL, 'n'},
 		{"petals", no_argument, NULL, 'P'},
+		{"restart", no_argument, NULL, 'R'},
 		{"print", required_argument, NULL, 'p'},
 		{"seed", required_argument, NULL, 's'},
 		{"save", required_argument, NULL, 'W'},
@@ -1752,7 +1764,7 @@ int main(int argc, char* argv[]) {
 	// parse arguments
 	int option_index = 0;
 	int c;
-	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:npPs:C:W:vVh", long_options, &option_index)) != -1) {
+	while ((c = getopt_long(argc, argv, ":lt:iw:Sm:T:b:g:c:k:M:L:npPRs:C:W:vVh", long_options, &option_index)) != -1) {
 		switch (c) {
 		case 'l':
 			conf.live = 1;
@@ -1861,6 +1873,10 @@ int main(int argc, char* argv[]) {
 			break;
 		case 'p':
 			conf.printTree = 1;
+			break;
+		case 'R':
+			conf.restart = 1;
+			conf.infinite = 1;
 			break;
 		case 'n':
 			conf.snip = 1;
